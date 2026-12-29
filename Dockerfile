@@ -7,8 +7,8 @@ COPY . .
 
 ENV CGO_ENABLED=1
 RUN go mod download && \
-    go vet -v && \
-    go test -v && \
+    go vet -v ./... && \
+    go test -v ./... && \
     go build -o /go/bin/app
 
 FROM docker.io/alpine:latest
@@ -18,7 +18,7 @@ ENV intfname=$intfname
 
 RUN apk update && \
     apk upgrade && \
-    apk add wireguard-tools nftables libpcap iptables
+    apk add wireguard-tools nftables libpcap
 COPY --from=build /go/bin/app wgtrack
 
 CMD [ "/bin/sh", "-c", "wg-quick up \"${intfname}\" && trap : TERM INT; /wgtrack"]

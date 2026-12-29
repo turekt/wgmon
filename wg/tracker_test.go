@@ -90,7 +90,7 @@ func NewNetwork(nameA, vethIPA, nameB, vethIPB string) (*Network, error) {
 	n := &Network{&NetworkPeer{}, &NetworkPeer{}}
 	retErr := func(strfmt string, a ...any) error {
 		n.Clean()
-		return fmt.Errorf(strfmt, a)
+		return fmt.Errorf(strfmt, a...)
 	}
 	ns1, err := netns.NewNamed(nameA + NsNameExtension)
 	if err != nil {

@@ -2,6 +2,7 @@ package network
 
 import (
 	"fmt"
+	"sync"
 
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
@@ -13,16 +14,16 @@ type Monitor interface {
 	Open() error
 	Watch()
 	Close()
-	ShutdownChan() chan byte
 	PacketChan() chan gopacket.Packet
 }
 
 type NFLogMonitor struct {
-	group uint16
-	conn  *NetfilterConn
-	ns    int
-	C     chan gopacket.Packet
-	S     chan byte
+	group     uint16
+	conn      *NetfilterConn
+	ns        int
+	closeOnce sync.Once
+	C         chan gopacket.Packet
+	S         chan byte
 }
 
 func NewNFLogMonitor(group uint16, ns int) Monitor {
@@ -32,10 +33,6 @@ func NewNFLogMonitor(group uint16, ns int) Monitor {
 		S:     make(chan byte, 1),
 		C:     make(chan gopacket.Packet, 1),
 	}
-}
-
-func (n *NFLogMonitor) ShutdownChan() chan byte {
-	return n.S
 }
 
 func (n *NFLogMonitor) PacketChan() chan gopacket.Packet {
@@ -52,38 +49,46 @@ func (n *NFLogMonitor) Open() error {
 }
 
 func (n *NFLogMonitor) Watch() {
+	defer close(n.C)
 	for {
-		select {
-		case <-n.S:
-			n.Close()
-			break
-		default:
-			msgs, err := n.conn.Receive()
-			if err != nil {
+		msgs, err := n.conn.Receive()
+		if err != nil {
+			select {
+			case <-n.S:
+				return
+			default:
+				continue
+			}
+		}
+
+		for _, m := range msgs {
+			if len(m.Data) < 4 {
 				continue
 			}
 
-			for _, m := range msgs {
-				attrs, err := netlink.UnmarshalAttributes(m.Data[4:])
-				if err != nil {
-					fmt.Printf("unmarshal failed %v\n", err)
-					continue
-				}
-				var p gopacket.Packet
-				for _, attr := range attrs {
-					if attr.Type == NFULA_PAYLOAD {
-						payload := attr.Data
-						switch payload[0] >> 4 {
-						case 6:
-							p = gopacket.NewPacket(payload, layers.LayerTypeIPv6, gopacket.NoCopy)
-						default:
-							p = gopacket.NewPacket(payload, layers.LayerTypeIPv4, gopacket.NoCopy)
-						}
-						break
+			attrs, err := netlink.UnmarshalAttributes(m.Data[4:])
+			if err != nil {
+				fmt.Printf("unmarshal failed %v\n", err)
+				continue
+			}
+			var p gopacket.Packet
+			for _, attr := range attrs {
+				if attr.Type == NFULA_PAYLOAD {
+					payload := attr.Data
+					switch payload[0] >> 4 {
+					case 6:
+						p = gopacket.NewPacket(payload, layers.LayerTypeIPv6, gopacket.NoCopy)
+					default:
+						p = gopacket.NewPacket(payload, layers.LayerTypeIPv4, gopacket.NoCopy)
 					}
+					break
 				}
-				if p != nil {
-					n.C <- p
+			}
+			if p != nil {
+				select {
+				case n.C <- p:
+				case <-n.S:
+					return
 				}
 			}
 		}
@@ -91,19 +96,21 @@ func (n *NFLogMonitor) Watch() {
 }
 
 func (n *NFLogMonitor) Close() {
-	close(n.C)
-	close(n.S)
-	if n.conn != nil {
-		n.conn.Close()
-	}
+	n.closeOnce.Do(func() {
+		close(n.S)
+		if n.conn != nil {
+			n.conn.Close()
+		}
+	})
 }
 
 type BPFMonitor struct {
-	filter string
-	intf   string
-	C      chan gopacket.Packet
-	S      chan byte
-	handle *pcap.Handle
+	filter    string
+	intf      string
+	closeOnce sync.Once
+	C         chan gopacket.Packet
+	S         chan byte
+	handle    *pcap.Handle
 }
 
 func NewBPFMonitor(intf, filter string) Monitor {
@@ -113,10 +120,6 @@ func NewBPFMonitor(intf, filter string) Monitor {
 		S:      make(chan byte, 1),
 		C:      make(chan gopacket.Packet, 1),
 	}
-}
-
-func (m *BPFMonitor) ShutdownChan() chan byte {
-	return m.S
 }
 
 func (m *BPFMonitor) PacketChan() chan gopacket.Packet {
@@ -133,9 +136,6 @@ func (m *BPFMonitor) Open() error {
 	if err := inactive.SetSnapLen(1600); err != nil {
 		return fmt.Errorf("failed to set snaplen %w", err)
 	}
-	if err := inactive.SetPromisc(true); err != nil {
-		return fmt.Errorf("failed to set promisc mode %w", err)
-	}
 	if err := inactive.SetTimeout(pcap.BlockForever); err != nil {
 		return fmt.Errorf("failed to set timeout %w", err)
 	}
@@ -146,6 +146,7 @@ func (m *BPFMonitor) Open() error {
 	}
 
 	if err := handle.SetBPFFilter(m.filter); err != nil {
+		handle.Close()
 		return fmt.Errorf("failed to set bpf m.filter %s %w", m.filter, err)
 	}
 
@@ -154,22 +155,30 @@ func (m *BPFMonitor) Open() error {
 }
 
 func (m *BPFMonitor) Watch() {
+	defer close(m.C)
 	packetSource := gopacket.NewPacketSource(m.handle, m.handle.LinkType())
 	for {
 		select {
-		case packet := <-packetSource.Packets():
-			m.C <- packet
+		case packet, ok := <-packetSource.Packets():
+			if !ok {
+				return
+			}
+			select {
+			case m.C <- packet:
+			case <-m.S:
+				return
+			}
 		case <-m.S:
-			m.Close()
-			break
+			return
 		}
 	}
 }
 
 func (m *BPFMonitor) Close() {
-	close(m.C)
-	close(m.S)
-	if m.handle != nil {
-		m.handle.Close()
-	}
+	m.closeOnce.Do(func() {
+		close(m.S)
+		if m.handle != nil {
+			m.handle.Close()
+		}
+	})
 }
