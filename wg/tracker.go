@@ -2,6 +2,7 @@ package wg
 
 import (
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -13,11 +14,13 @@ import (
 var tickInterval = 2 * time.Minute
 
 type Tracker struct {
-	client  *wgctrl.Client
-	connMap *ConnectionMap
-	monitor network.Monitor
-	webhook string
-	ticker  *time.Ticker
+	client     *wgctrl.Client
+	connMap    *ConnectionMap
+	monitor    network.Monitor
+	webhook    string
+	ticker     *time.Ticker
+	tickerMu   sync.Mutex
+	tickerDone chan struct{}
 }
 
 func NewTracker(monitor network.Monitor, webhook string) (*Tracker, error) {
@@ -51,7 +54,7 @@ func (t *Tracker) reportNewConn() {
 		switch s := conn.State(); s {
 		case ConnectionOpened:
 			go func() {
-				if err := hook.PostState(t.webhook, k.(string), conn.ID(), s.String()); err != nil {
+				if err := hook.PostState(t.webhook, conn.Endpoint(), conn.ID(), s.String()); err != nil {
 					slog.Error("post state error on conn change", "state", s, "error", err)
 				}
 			}()
@@ -60,62 +63,98 @@ func (t *Tracker) reportNewConn() {
 	})
 }
 
-func (t *Tracker) initTicker() {
+func (t *Tracker) startTicker() bool {
+	t.tickerMu.Lock()
+	defer t.tickerMu.Unlock()
+	if t.ticker != nil {
+		return false
+	}
+
 	// initiate ticker that checks connections every n minutes
-	t.ticker = time.NewTicker(tickInterval)
+	ticker := time.NewTicker(tickInterval)
+	done := make(chan struct{})
+	t.ticker = ticker
+	t.tickerDone = done
 
 	go func() {
-		for tick := range t.ticker.C {
-			slog.Info("tick", "time", tick)
-			if err := t.connSnapshot(); err != nil {
-				slog.Error("wg show error", "error", err)
-			}
-
-			// each conn is checked for potential closure and removed
-			var connCount atomic.Int32
-			t.connMap.Range(func(k, v any) bool {
-				connCount.Add(1)
-				conn := v.(*Connection)
-				switch s := conn.State(); s {
-				case ConnectionClosed:
-					go func() {
-						if err := hook.PostState(t.webhook, k.(string), conn.ID(), s.String()); err != nil {
-							slog.Error("post state error during tick", "error", err)
-						}
-					}()
-					fallthrough
-				case ConnectionInactive:
-					t.connMap.Delete(k)
-					connCount.Add(-1)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case tick := <-ticker.C:
+				slog.Info("tick", "time", tick)
+				if err := t.connSnapshot(); err != nil {
+					slog.Error("wg show error", "error", err)
 				}
-				return true
-			})
 
-			// if there is nothing in connection map then stop ticker
-			// no one is connected
-			if connCount.Load() == 0 {
-				slog.Info("stopping ticker")
-				t.ticker.Stop()
-				t.ticker = nil
+				// each conn is checked for potential closure and removed
+				var connCount atomic.Int32
+				t.connMap.Range(func(k, v any) bool {
+					connCount.Add(1)
+					conn := v.(*Connection)
+					switch s := conn.State(); s {
+					case ConnectionClosed:
+						go func() {
+							if err := hook.PostState(t.webhook, conn.Endpoint(), conn.ID(), s.String()); err != nil {
+								slog.Error("post state error during tick", "error", err)
+							}
+						}()
+						fallthrough
+					case ConnectionInactive:
+						t.connMap.Delete(k)
+						connCount.Add(-1)
+					}
+					return true
+				})
+
+				// if there is nothing in connection map then stop ticker
+				// no one is connected
+				if connCount.Load() == 0 {
+					slog.Info("stopping ticker")
+					t.stopTicker()
+					return
+				}
 			}
 		}
 	}()
+
+	return true
+}
+
+func (t *Tracker) stopTicker() {
+	t.tickerMu.Lock()
+	defer t.tickerMu.Unlock()
+	if t.ticker != nil {
+		t.ticker.Stop()
+		close(t.tickerDone)
+		t.ticker = nil
+		t.tickerDone = nil
+	}
 }
 
 func (t *Tracker) handlePacket() {
 	for i := range t.monitor.PacketChan() {
 		details := network.NewPacketDetails(i)
-		if t.ticker == nil {
+		if t.startTicker() {
 			// report this initial packet
 			go func() {
 				if err := hook.PostPacketDetails(t.webhook, details); err != nil {
 					slog.Error("post packet details error", "error", err)
 				}
 			}()
-			t.initTicker()
 		}
 
-		if conn, ok := t.connMap.Load(details.RemoteAddr()); ok && conn.(*Connection).Opened() {
+		reported := false
+		t.connMap.Range(func(k, v any) bool {
+			conn := v.(*Connection)
+			if conn.Endpoint() == details.RemoteAddr() && conn.Opened() {
+				reported = true
+				return false
+			}
+			return true
+		})
+		if reported {
 			// if opened, connection is already reported
 			continue
 		}
@@ -129,8 +168,8 @@ func (t *Tracker) handlePacket() {
 	}
 }
 
-func (t *Tracker) Start() {
-	t.startWatch(t.monitor.Watch)
+func (t *Tracker) Start() error {
+	return t.startWatch(t.monitor.Watch)
 }
 
 func (t *Tracker) startWatch(watchFunc func()) error {
@@ -141,25 +180,12 @@ func (t *Tracker) startWatch(watchFunc func()) error {
 
 	go watchFunc()
 	slog.Info("initiating wg peer monitoring", "monitor", t.monitor)
-	t.handlePacket()
+	go t.handlePacket()
 	return nil
 }
 
 func (t *Tracker) Stop() {
-	ct := make(chan byte, 1)
-	go func() {
-		t.monitor.Close()
-		ct <- byte(0x01)
-	}()
-
-	select {
-	case <-ct:
-	case <-time.After(3 * time.Second):
-		t.monitor.ShutdownChan() <- byte(0x01)
-	}
-
-	if t.ticker != nil {
-		t.ticker.Stop()
-		t.ticker = nil
-	}
+	t.monitor.Close()
+	t.client.Close()
+	t.stopTicker()
 }

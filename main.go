@@ -13,11 +13,10 @@ import (
 )
 
 func flagStringEnvOverride(key, value, desc string) *string {
-	ptr := flag.String(key, value, desc)
 	if e := os.Getenv(key); e != "" {
-		*ptr = e
+		value = e
 	}
-	return ptr
+	return flag.String(key, value, desc)
 }
 
 func main() {
@@ -43,9 +42,12 @@ func main() {
 	tracker, err := wg.NewTracker(monitor, *webhookPtr)
 	if err != nil {
 		slog.Error("failed to initiate tracker", "error", err)
-		return
+		os.Exit(1)
 	}
-	tracker.Start()
+	if err := tracker.Start(); err != nil {
+		slog.Error("failed to start tracker", "error", err)
+		os.Exit(1)
+	}
 
 	sigc := make(chan os.Signal, 1)
 	signal.Notify(sigc, syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT)

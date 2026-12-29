@@ -47,6 +47,8 @@ type Connection struct {
 }
 
 func (c *Connection) State() ConnectionState {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	connRunBasedOnFlag := func() ConnectionState {
 		if c.opened {
 			// conn already registered, nothing new
@@ -54,7 +56,7 @@ func (c *Connection) State() ConnectionState {
 		}
 
 		// newly opened conn
-		c.setOpened(true)
+		c.opened = true
 		return ConnectionOpened
 	}
 
@@ -78,8 +80,8 @@ func (c *Connection) State() ConnectionState {
 	// no change in handshake and no change in transferred bytes
 	if c.curr.LastHandshakeTime.Before(time.Now().Add(-1 * idleTimeout)) {
 		// conn idle for too long, disconnected
-		if c.Opened() {
-			c.setOpened(false)
+		if c.opened {
+			c.opened = false
 			return ConnectionClosed
 		}
 
@@ -107,7 +109,15 @@ func (c *Connection) Opened() bool {
 }
 
 func (c *Connection) ID() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	return fmt.Sprintf("%s:%s", c.device, c.curr.PublicKey.String())
+}
+
+func (c *Connection) Endpoint() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.curr.Endpoint.String()
 }
 
 type ConnectionMap struct {
@@ -121,14 +131,20 @@ func NewConnectionMap() *ConnectionMap {
 func (t *ConnectionMap) Snapshot(devices []*wgtypes.Device) {
 	for _, dev := range devices {
 		for _, peer := range dev.Peers {
-			key := peer.Endpoint.String()
+			if peer.Endpoint == nil {
+				continue
+			}
+
+			key := fmt.Sprintf("%s:%s", dev.Name, peer.PublicKey.String())
 			conn := &Connection{device: dev.Name}
 			if v, ok := t.Load(key); ok {
 				conn = v.(*Connection)
 			}
 
+			conn.mu.Lock()
 			conn.prev = conn.curr
 			conn.curr = &peer
+			conn.mu.Unlock()
 			t.Store(key, conn)
 		}
 	}

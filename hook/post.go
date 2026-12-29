@@ -27,7 +27,7 @@ func PostPacketDetails(webhookUrl string, p *network.PacketDetails) error {
 
 	msg := fmt.Sprintf(
 		MessagePacketFormat,
-		p.Time.Format("2006-01-02 15:04:05 UTC"),
+		p.Time.UTC().Format("2006-01-02 15:04:05 UTC"),
 		"Received packet",
 		p.L4Proto, p.L5Proto, p.RemoteAddr(), p.Destination(),
 	)

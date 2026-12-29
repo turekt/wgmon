@@ -42,12 +42,14 @@ func BindNFLog(group uint16, ns int) (*NetfilterConn, error) {
 	if _, err := conn.SendMsgConfig(group, []netlink.Attribute{
 		{Type: NFULA_CFG_CMD, Data: []byte{NFULNL_CFG_CMD_BIND}},
 	}); err != nil {
+		conn.Close()
 		return nil, err
 	}
 	// group 1 copy packets
 	if _, err := conn.SendMsgConfig(group, []netlink.Attribute{
 		{Type: NFULA_CFG_MODE, Data: []byte{0x00, 0x00, 0x00, 0x00, NFULNL_COPY_PACKET, 0x00}},
 	}); err != nil {
+		conn.Close()
 		return nil, err
 	}
 	return conn, err

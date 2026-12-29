@@ -66,13 +66,13 @@ func TestSnapshotState(t *testing.T) {
 	devices[0].Peers[0].TransmitBytes = 300
 	connMap.Snapshot(devices)
 
-	conn, _ := connMap.Load(Client1)
+	conn, _ := connMap.Load("wg0:" + pubKey1.String())
 	if got, want := conn.(*Connection).State(), ConnectionOpened; got != want {
 		t.Fatalf("unexpected second conn state %s: got %v, want %v", Client1, got, want)
 	}
-	conn, _ = connMap.Load(Client2)
+	conn, _ = connMap.Load("wg0:" + pubKey2.String())
 	if got, want := conn.(*Connection).State(), ConnectionInactive; got != want {
-		t.Fatalf("unexpected second conn state %s: got %v, want %v", Client1, got, want)
+		t.Fatalf("unexpected second conn state %s: got %v, want %v", Client2, got, want)
 	}
 }
 

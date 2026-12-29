@@ -45,13 +45,11 @@ spec:
         drop:
         - CAP_MKNOD
         - CAP_AUDIT_WRITE
-    stdin: true
-    tty: true
     volumeMounts:
     - mountPath: /etc/wireguard
       name: etc-wireguard-host-0
   enableServiceLinks: false
-  restartPolicy: always
+  restartPolicy: Always
   volumes:
   - hostPath:
       path: /etc/wireguard
