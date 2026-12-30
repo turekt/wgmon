@@ -2,6 +2,7 @@ package hook
 
 import (
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -18,6 +19,10 @@ const (
 %s{%s} %s -> %s
 `
 )
+
+var httpClient = &http.Client{
+	Timeout: 10 * time.Second,
+}
 
 func PostPacketDetails(webhookUrl string, p *network.PacketDetails) error {
 	slog.Info("packet received", "packet", *p)
@@ -49,9 +54,6 @@ func Post(webhookUrl, content string) error {
 		"content": {content},
 	}
 
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-	}
 	req, err := http.NewRequest("POST", webhookUrl, strings.NewReader(formData.Encode()))
 	if err != nil {
 		return err
@@ -60,11 +62,14 @@ func Post(webhookUrl, content string) error {
 	req.Header.Set("User-Agent", "")
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	resp, err := client.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+	}()
 
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("received status %d", resp.StatusCode)
