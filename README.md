@@ -75,7 +75,7 @@ Here's an example on how to make this work. On nftables side (operating system l
 ```
 nft create table inet filter
 nft create chain inet filter input { type filter hook input priority 0 \; }
-nft add rule inet filter input udp dport 3000 log group 1 snaplen 65535 prefix "Received packet on udp port 3000"
+nft add rule inet filter input udp dport 3000 meter wglog { ip saddr limit rate 1/second } log group 1 snaplen 64 prefix "Received packet on udp port 3000"
 ```
 
 This rule instructs nftables to log UDP packets received on port 3000 to nflog group 1. All unix sockets bound to nflog group 1 will receive a packet once it hits port 3000. The firewall component can be easily covered with wireguard's `PostUp` options in configuration. Here's an example server configuration:
@@ -86,7 +86,7 @@ ListenPort = 3000
 PrivateKey = <PRIVATE_KEY>
 PostUp = nft add table inet wgmon
 PostUp = nft add chain inet wgmon input { type filter hook input priority 0 \; policy drop \; }
-PostUp = nft add rule inet wgmon input udp dport 3000 log group 1 snaplen 65535
+PostUp = nft add rule inet wgmon input udp dport 3000 meter wglog { ip saddr limit rate 1/second } log group 1 snaplen 64
 PostUp = nft add rule inet wgmon input ct state established,related accept
 PostUp = nft add rule inet wgmon input udp dport 3000 accept
 PostDown = nft delete table inet wgmon

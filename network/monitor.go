@@ -133,7 +133,7 @@ func (m *BPFMonitor) Open() error {
 	}
 	defer inactive.CleanUp()
 
-	if err := inactive.SetSnapLen(1600); err != nil {
+	if err := inactive.SetSnapLen(96); err != nil {
 		return fmt.Errorf("failed to set snaplen %w", err)
 	}
 	if err := inactive.SetTimeout(pcap.BlockForever); err != nil {

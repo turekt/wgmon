@@ -45,9 +45,9 @@ func BindNFLog(group uint16, ns int) (*NetfilterConn, error) {
 		conn.Close()
 		return nil, err
 	}
-	// group 1 copy packets
+	// group 1 copy packet header
 	if _, err := conn.SendMsgConfig(group, []netlink.Attribute{
-		{Type: NFULA_CFG_MODE, Data: []byte{0x00, 0x00, 0x00, 0x00, NFULNL_COPY_PACKET, 0x00}},
+		{Type: NFULA_CFG_MODE, Data: []byte{0x00, 0x00, 0x00, 0x40, NFULNL_COPY_PACKET, 0x00}},
 	}); err != nil {
 		conn.Close()
 		return nil, err
